@@ -39,10 +39,9 @@ def init_engines():
 def extract_auto(extractor_obj, text, abstract_text=""):
     """
     動態適配器：自動對接 extractor 內部的特徵萃取方法，
-    確保無論回傳格式為何，皆穩定輸出 (773維向量, Top-30關鍵句)
+    並智慧辨識哪一個回傳值是「Top-30 文字」、哪一個是「773維向量」
     """
     result = None
-    # 依序嘗試專案歷代使用過的方法名稱
     for method_name in ["extract_core_content", "extract_features", "_extract_statistical_features", "extract"]:
         if hasattr(extractor_obj, method_name):
             method = getattr(extractor_obj, method_name)
@@ -55,10 +54,12 @@ def extract_auto(extractor_obj, text, abstract_text=""):
     if result is None:
         raise RuntimeError("在 ScientificPaperExtractor 中找不到可用的特徵抽取函數！")
 
-    # 動態解包防禦機制
-    if isinstance(result, tuple):
-        vec = result[0]
-        sents = result[-1] if len(result) >= 2 else text[:1500]
+    # 💡 智慧解包：自動判斷 tuple 裡面誰是字串 (文字)、誰是陣列 (773維向量)
+    if isinstance(result, tuple) and len(result) >= 2:
+        if isinstance(result[0], str):
+            sents, vec = result[0], result[1]  # 對應 extract_core_content 的 (文字, 向量) 順序
+        else:
+            vec, sents = result[0], result[-1] # 對應 (向量, 文字) 順序
     else:
         vec = result
         sents = text[:1500]
