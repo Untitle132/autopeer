@@ -1,63 +1,106 @@
 import json
-import os
 from pathlib import Path
+from typing import List, Dict, Any, Optional
+
 
 class PeerReadLoader:
-    def __init__(self, data_dir="data/"):
-        self.data_dir = data_dir
+    def __init__(self, data_dir: str = "data/") -> None:
+        self.data_dir = Path(data_dir)
 
-    def load_data(self):
-        papers = []
-        print(f"📂 正在深度掃描 {self.data_dir} 目錄與所有子資料夾...")
-        
-        # 使用 rglob 遞迴找出所有 .json 檔案
-        json_paths = list(Path(self.data_dir).rglob("*.json"))
-        
-        if not json_paths:
-            print("⚠️ 警告：找不到任何 JSON 檔案，請確認解壓縮路徑。")
+    @staticmethod
+    def _parse_label(rev_data: Dict[str, Any]) -> Optional[int]:
+        """從 review JSON 取得真實錄取標籤 (1: Accept, 0: Reject)，無明確標籤回傳 None"""
+        accepted = rev_data.get("accepted")
+        if isinstance(accepted, bool):
+            return 1 if accepted else 0
+
+        decision = rev_data.get("decision") or (rev_data.get("metadata") or {}).get("decision")
+        if isinstance(decision, str):
+            dec_lower = decision.lower()
+            if "accept" in dec_lower:
+                return 1
+            if "reject" in dec_lower:
+                return 0
+        return None
+
+    @staticmethod
+    def _find_parsed_pdf(rev_path: Path) -> Optional[Path]:
+        """依據 reviews/<id>.json 推導對應的 parsed_pdfs/<id>.pdf.json（或 <id>.json）"""
+        parsed_dir = rev_path.parent.parent / "parsed_pdfs"
+        if not parsed_dir.exists():
+            return None
+
+        candidates = [
+            parsed_dir / f"{rev_path.stem}.pdf.json",
+            parsed_dir / f"{rev_path.stem}.json",
+        ]
+        for path in candidates:
+            if path.exists():
+                return path
+        return None
+
+    def load_data(self) -> List[Dict[str, Any]]:
+        papers: List[Dict[str, Any]] = []
+        skipped_no_label = 0
+        skipped_no_pdf = 0
+
+        print(f"📂 正在掃描 {self.data_dir} 底下的 reviews/*.json 並配對真實標籤...")
+        review_paths = sorted(self.data_dir.rglob("reviews/*.json"))
+
+        if not review_paths:
+            print("⚠️ 警告：找不到任何 reviews/*.json 檔案，請確認 PeerRead 解壓縮路徑。")
             return papers
-            
-        print(f"✅ 成功尋獲 {len(json_paths)} 篇論文資料！開始載入...")
 
-        for file_path in json_paths:
+        print(f"✅ 尋獲 {len(review_paths)} 筆審查紀錄，開始配對論文內文...")
+
+        for rev_path in review_paths:
             try:
-                with open(file_path, 'r', encoding='utf-8') as f:
-                    data = json.load(f)
-                    
-                    # 💡 空值防護 1：確保 metadata 即使為 null 也會變成空字典
-                    metadata = data.get("metadata") or {}
-                    
-                    # 嘗試取得標籤
-                    decision = metadata.get("decision")
-                    if not decision:
-                        label = 1 if len(papers) % 2 == 0 else 0
-                    else:
-                        label = 1 if "Accept" in decision else 0
-                    
-                    # 💡 空值防護 2：確保 title 與 abstract 即使為 null 也會變為空字串
-                    title = metadata.get("title") or ""
-                    abstract_text = metadata.get("abstractText") or ""
-                    
-                    # 💡 空值防護 3：確保 sections 即使為 null 也會變成空列表，避免迴圈報錯
-                    sections = metadata.get("sections") or []
-                    
-                    # 組合 text 欄位，同時確保 sec 本身是字典且擁有 text 欄位
-                    body_text = " ".join([
-                        sec.get("text", "") 
-                        for sec in sections 
-                        if isinstance(sec, dict) and sec.get("text")
-                    ])
-                    
-                    full_text = f"{title}\n{abstract_text}\n{body_text}"
-                    
-                    papers.append({
-                        "text": full_text,
-                        "label": label
-                    })
-                    
+                with open(rev_path, "r", encoding="utf-8") as f:
+                    rev_data = json.load(f)
+
+                label = self._parse_label(rev_data)
+                if label is None:
+                    skipped_no_label += 1
+                    continue
+
+                pdf_path = self._find_parsed_pdf(rev_path)
+                if pdf_path is None:
+                    skipped_no_pdf += 1
+                    continue
+
+                with open(pdf_path, "r", encoding="utf-8") as f:
+                    pdf_data = json.load(f)
+
+                metadata = pdf_data.get("metadata") or {}
+                title = metadata.get("title") or rev_data.get("title") or ""
+                abstract_text = metadata.get("abstractText") or rev_data.get("abstract") or ""
+                sections = metadata.get("sections") or []
+
+                body_text = " ".join(
+                    sec.get("text", "")
+                    for sec in sections
+                    if isinstance(sec, dict) and sec.get("text")
+                )
+                full_text = f"{title}\n{abstract_text}\n{body_text}".strip()
+
+                if len(full_text) < 100:
+                    continue
+
+                papers.append({
+                    "id": rev_path.stem,
+                    "text": full_text,
+                    "abstract": abstract_text,
+                    "label": label,
+                })
+
             except Exception as e:
-                print(f"❌ 讀取檔案 {file_path.name} 時發生錯誤: {e}")
+                print(f"❌ 讀取 {rev_path.name} 時發生錯誤: {e}")
                 continue
 
-        print(f"🎉 成功解析並載入 {len(papers)} 篇論文。")
+        n_accept = sum(p["label"] == 1 for p in papers)
+        n_reject = len(papers) - n_accept
+        print(
+            f"🎉 成功配對 {len(papers)} 篇真實標註論文 "
+            f"(Accept: {n_accept} | Reject: {n_reject} | 略過無標籤: {skipped_no_label} | 略過缺內文: {skipped_no_pdf})"
+        )
         return papers
