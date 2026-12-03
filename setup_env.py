@@ -11,7 +11,8 @@ def setup_environment():
         "torch",               # SciBERT 語意向量運算的底層框架
         "transformers",        # 載入 768 維度的 SciBERT Dense Vector 模型 
         "google-generativeai", # Option B 文本生成階段的 Gemini API SDK
-        "gradio"               # 建立簡單的 Web UI 介面
+        "gradio",              # 建立簡單的 Web UI 介面
+        "matplotlib"           # 繪圖庫
     ]
 
     print("🚀 啟動 AutoPeer 環境建置程序...")
